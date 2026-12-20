@@ -47,7 +47,7 @@ rag-project/
    ```powershell
    Copy-Item .env.example .env
    ```
-
+rag-project
 ## Useful Commands
 
 ```powershell

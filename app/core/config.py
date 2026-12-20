@@ -1,0 +1,80 @@
+"""Centralized application configuration loaded from environment variables."""
+
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+from pydantic import Field, SecretStr, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+ENV_FILE = PROJECT_ROOT / ".env"
+
+SupportedProvider = Literal["groq", "openai", "gemini"]
+
+
+class Settings(BaseSettings):
+    """Validated application settings backed by environment variables and `.env`."""
+
+    model_config = SettingsConfigDict(
+        env_file=ENV_FILE,
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+    )
+
+    # Application
+    app_env: str = Field(default="development", alias="APP_ENV")
+    app_host: str = Field(default="127.0.0.1", alias="APP_HOST")
+    app_port: int = Field(default=8000, alias="APP_PORT", ge=1, le=65535)
+
+    # Cloud AI Provider Configuration
+    llm_provider: SupportedProvider = Field(default="groq", alias="LLM_PROVIDER")
+    llm_model: str = Field(
+        default="openai/gpt-oss-20b",
+        alias="LLM_MODEL",
+        min_length=1,
+    )
+
+    # Cloud AI API Keys (never hardcoded; stored as SecretStr to prevent accidental logging)
+    groq_api_key: SecretStr | None = Field(default=None, alias="GROQ_API_KEY")
+    openai_api_key: SecretStr | None = Field(default=None, alias="OPENAI_API_KEY")
+    gemini_api_key: SecretStr | None = Field(default=None, alias="GEMINI_API_KEY")
+
+    # Local persistent paths (reserved for later phases)
+    chroma_persist_dir: str = Field(default="data/chroma", alias="CHROMA_PERSIST_DIR")
+    documents_dir: str = Field(default="data/documents", alias="DOCUMENTS_DIR")
+
+    @field_validator("llm_provider", mode="before")
+    @classmethod
+    def normalize_provider(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip().lower()
+        return value
+
+    @field_validator("llm_model", mode="before")
+    @classmethod
+    def strip_model(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip()
+        return value
+
+    def get_api_key_for_provider(self, provider: SupportedProvider | None = None) -> str | None:
+        """Return the raw API key for the given (or active) provider, or None if unset."""
+        target = provider or self.llm_provider
+        secret_map: dict[SupportedProvider, SecretStr | None] = {
+            "groq": self.groq_api_key,
+            "openai": self.openai_api_key,
+            "gemini": self.gemini_api_key,
+        }
+        secret = secret_map.get(target)
+        if secret is None:
+            return None
+        raw = secret.get_secret_value().strip()
+        return raw or None
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Return a cached Settings instance."""
+    return Settings()
