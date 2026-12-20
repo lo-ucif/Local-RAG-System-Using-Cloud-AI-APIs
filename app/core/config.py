@@ -4,7 +4,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -44,6 +44,19 @@ class Settings(BaseSettings):
     # Local persistent paths (reserved for later phases)
     chroma_persist_dir: str = Field(default="data/chroma", alias="CHROMA_PERSIST_DIR")
     documents_dir: str = Field(default="data/documents", alias="DOCUMENTS_DIR")
+
+    # Text splitting configuration (Phase 04)
+    chunk_size: int = Field(default=1000, alias="CHUNK_SIZE", gt=0)
+    chunk_overlap: int = Field(default=200, alias="CHUNK_OVERLAP", ge=0)
+
+    @model_validator(mode="after")
+    def validate_chunk_settings(self) -> "Settings":
+        if self.chunk_overlap >= self.chunk_size:
+            raise ValueError(
+                f"CHUNK_OVERLAP ({self.chunk_overlap}) must be smaller than "
+                f"CHUNK_SIZE ({self.chunk_size})."
+            )
+        return self
 
     @field_validator("llm_provider", mode="before")
     @classmethod
