@@ -49,6 +49,13 @@ class Settings(BaseSettings):
     chunk_size: int = Field(default=1000, alias="CHUNK_SIZE", gt=0)
     chunk_overlap: int = Field(default=200, alias="CHUNK_OVERLAP", ge=0)
 
+    # Embedding configuration (Phase 05)
+    embedding_model: str = Field(
+        default="text-embedding-3-small",
+        alias="EMBEDDING_MODEL",
+        min_length=1,
+    )
+
     @model_validator(mode="after")
     def validate_chunk_settings(self) -> "Settings":
         if self.chunk_overlap >= self.chunk_size:
@@ -65,7 +72,7 @@ class Settings(BaseSettings):
             return value.strip().lower()
         return value
 
-    @field_validator("llm_model", mode="before")
+    @field_validator("llm_model", "embedding_model", mode="before")
     @classmethod
     def strip_model(cls, value: object) -> object:
         if isinstance(value, str):
