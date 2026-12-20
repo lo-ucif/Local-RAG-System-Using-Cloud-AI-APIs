@@ -61,6 +61,9 @@ class Settings(BaseSettings):
         min_length=1,
     )
 
+    # Retrieval configuration (Phase 07)
+    retrieval_top_k: int = Field(default=3, alias="RETRIEVAL_TOP_K", gt=0)
+
     @model_validator(mode="after")
     def validate_chunk_settings(self) -> "Settings":
         if self.chunk_overlap >= self.chunk_size:
