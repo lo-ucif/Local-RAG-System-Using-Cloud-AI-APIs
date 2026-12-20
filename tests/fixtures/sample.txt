@@ -1,0 +1,2 @@
+Retrieval-Augmented Generation (RAG) combines information retrieval with cloud AI models.
+This plain-text fixture verifies Phase 03 document loading.

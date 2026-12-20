@@ -9,7 +9,10 @@ dependencies = [
     "fastapi>=0.168.3",
     "groq>=1.7.0",
     "langchain>=1.7.0",
+    "langchain-community>=0.4.2",
     "pydantic-settings>=2.16.4",
+    "pypdf>=7.4.2",
+    "python-docx>=1.2.0",
     "python-dotenv>=1.2.4",
     "uvicorn[standard]>=0.58.0",
 ]
