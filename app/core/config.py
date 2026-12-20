@@ -41,8 +41,13 @@ class Settings(BaseSettings):
     openai_api_key: SecretStr | None = Field(default=None, alias="OPENAI_API_KEY")
     gemini_api_key: SecretStr | None = Field(default=None, alias="GEMINI_API_KEY")
 
-    # Local persistent paths (reserved for later phases)
-    chroma_persist_dir: str = Field(default="data/chroma", alias="CHROMA_PERSIST_DIR")
+    # Local persistent paths (Phase 06 vector store & Phase 03 documents)
+    chroma_persist_dir: str = Field(default="chroma_db", alias="CHROMA_PERSIST_DIR")
+    chroma_collection_name: str = Field(
+        default="rag_documents",
+        alias="CHROMA_COLLECTION_NAME",
+        min_length=1,
+    )
     documents_dir: str = Field(default="data/documents", alias="DOCUMENTS_DIR")
 
     # Text splitting configuration (Phase 04)
@@ -72,7 +77,7 @@ class Settings(BaseSettings):
             return value.strip().lower()
         return value
 
-    @field_validator("llm_model", "embedding_model", mode="before")
+    @field_validator("llm_model", "embedding_model", "chroma_collection_name", mode="before")
     @classmethod
     def strip_model(cls, value: object) -> object:
         if isinstance(value, str):
