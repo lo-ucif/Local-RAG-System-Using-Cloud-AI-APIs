@@ -15,7 +15,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
       {label && (
         <label
           htmlFor={inputId}
-          className="text-sm font-medium text-slate-700 dark:text-slate-200"
+          className="text-xs font-medium text-[#3c3c46] dark:text-[#d0d0dc]"
         >
           {label}
         </label>
@@ -23,10 +23,10 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
       <input
         ref={ref}
         id={inputId}
-        className={`w-full rounded-lg border bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 focus:outline-none dark:bg-slate-950 dark:text-slate-100 ${
+        className={`w-full rounded-xl border bg-white px-3.5 py-2.5 text-sm text-[#111113] placeholder:text-[#9a9aa6] focus:border-[#5b3cf6] focus:ring-3 focus:ring-[#5b3cf6]/15 focus:outline-none dark:bg-[#101016] dark:text-[#f4f4f7] dark:placeholder:text-[#6e6e7d] ${
           error
-            ? 'border-red-500 focus:border-red-500 focus:ring-red-500/20'
-            : 'border-slate-300 dark:border-slate-700'
+            ? 'border-red-500 focus:border-red-500 focus:ring-red-500/15'
+            : 'border-[#e5e5eb] dark:border-[#2a2a35]'
         } ${className}`}
         {...props}
       />

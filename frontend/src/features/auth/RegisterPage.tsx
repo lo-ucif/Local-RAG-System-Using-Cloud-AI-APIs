@@ -3,8 +3,9 @@ import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { Link, useNavigate } from 'react-router-dom'
 import { z } from 'zod'
-import { AlertCircle, Sparkles } from 'lucide-react'
+import { AlertCircle } from 'lucide-react'
 import { extractApiError } from '../../api/client'
+import { BrandMark } from '../../components/ui/BrandMark'
 import { Button } from '../../components/ui/Button'
 import { Card } from '../../components/ui/Card'
 import { Input } from '../../components/ui/Input'
@@ -47,24 +48,22 @@ export function RegisterPage() {
       await registerUser({ email: values.email, password: values.password })
       await login({ email: values.email, password: values.password })
       showToast('Account created and signed in.', 'success')
-      navigate('/dashboard', { replace: true })
+      navigate('/chat', { replace: true })
     } catch (error) {
       setFormError(extractApiError(error).message)
     }
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-slate-50 px-4 py-12 dark:bg-slate-950">
-      <div className="w-full max-w-md space-y-6">
+    <div className="flex min-h-screen items-center justify-center bg-[#fbfbfc] px-4 py-12 dark:bg-[#0d0d12]">
+      <div className="w-full max-w-sm space-y-6">
         <div className="flex flex-col items-center text-center">
-          <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-xl bg-indigo-600 text-white">
-            <Sparkles className="h-5 w-5" />
-          </div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+          <BrandMark className="mb-3 h-9 w-9" />
+          <h1 className="text-2xl font-semibold tracking-tight text-[#111113] dark:text-white">
             Create your account
           </h1>
-          <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-            Start uploading documents and chatting with your private knowledge base
+          <p className="mt-1 text-sm text-[#6f6f7c] dark:text-[#9a9aaa]">
+            Start chatting with your private documents
           </p>
         </div>
 
@@ -73,7 +72,7 @@ export function RegisterPage() {
             {formError && (
               <div
                 role="alert"
-                className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/60 dark:text-red-300"
+                className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/60 dark:text-red-300"
               >
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
                 <span>{formError}</span>
@@ -107,18 +106,15 @@ export function RegisterPage() {
               {...register('confirmPassword')}
             />
 
-            <Button type="submit" className="w-full" isLoading={isSubmitting}>
+            <Button type="submit" className="w-full rounded-xl py-2.5" isLoading={isSubmitting}>
               Create account
             </Button>
           </form>
         </Card>
 
-        <p className="text-center text-sm text-slate-600 dark:text-slate-400">
+        <p className="text-center text-xs text-[#6f6f7c] dark:text-[#9a9aaa]">
           Already have an account?{' '}
-          <Link
-            to="/login"
-            className="font-medium text-indigo-600 hover:text-indigo-500 dark:text-indigo-400"
-          >
+          <Link to="/login" className="font-medium text-[#5b3cf6] hover:text-[#4c2de6]">
             Sign in
           </Link>
         </p>

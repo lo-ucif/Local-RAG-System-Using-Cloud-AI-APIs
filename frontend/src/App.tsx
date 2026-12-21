@@ -18,7 +18,6 @@ const queryClient = new QueryClient({
       staleTime: 15_000,
       refetchOnWindowFocus: false,
       retry: (failureCount, error) => {
-        // Never retry invalid auth or permission errors.
         if (axios.isAxiosError(error)) {
           const status = error.response?.status
           if (status && status >= 400 && status < 500) {
@@ -47,14 +46,14 @@ export function App() {
 
                 <Route element={<ProtectedRoute />}>
                   <Route element={<AppShell />}>
-                    <Route path="/dashboard" element={<DashboardPage />} />
                     <Route path="/chat" element={<ChatPage />} />
                     <Route path="/documents" element={<DocumentsPage />} />
+                    <Route path="/dashboard" element={<DashboardPage />} />
                   </Route>
                 </Route>
 
-                <Route path="/" element={<Navigate to="/dashboard" replace />} />
-                <Route path="*" element={<Navigate to="/dashboard" replace />} />
+                <Route path="/" element={<Navigate to="/chat" replace />} />
+                <Route path="*" element={<Navigate to="/chat" replace />} />
               </Routes>
             </BrowserRouter>
           </AuthProvider>
