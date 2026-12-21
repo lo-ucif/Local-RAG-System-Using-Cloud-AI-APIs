@@ -268,7 +268,7 @@ def test_api_errors_propagate_without_corrupting_chat_history(tmp_path: Path) ->
     cfg = Settings(_env_file=None, LLM_PROVIDER="groq", GROQ_API_KEY="test-key")  # type: ignore[call-arg]
     mock_client = MagicMock()
     req = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
-    mock_client.chat.completions.create.side_effect = AuthenticationError(
+    mock_client.invoke.side_effect = AuthenticationError(
         "invalid key",
         response=httpx.Response(401, request=req),
         body=None,

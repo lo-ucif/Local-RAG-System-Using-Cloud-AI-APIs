@@ -1,4 +1,6 @@
-"""Dedicated cloud LLM API client module."""
+"""Dedicated cloud LLM client built on LangChain's official `ChatGroq` integration."""
+
+from __future__ import annotations
 
 import sys
 
@@ -7,9 +9,11 @@ from groq import (
     APIStatusError,
     APITimeoutError,
     AuthenticationError,
-    Groq,
     RateLimitError,
 )
+from langchain_core.messages import HumanMessage
+from langchain_groq import ChatGroq
+from pydantic import SecretStr
 
 from app.core.config import Settings, get_settings
 
@@ -40,8 +44,13 @@ class UnsupportedProviderError(LLMClientError):
     """Raised when the configured LLM_PROVIDER has no client implementation installed."""
 
 
-def get_llm_client(settings: Settings | None = None) -> Groq:
-    """Create and return an authenticated client for the configured provider."""
+def get_llm_client(
+    settings: Settings | None = None,
+    *,
+    temperature: float = 0.0,
+    max_tokens: int = 512,
+) -> ChatGroq:
+    """Create and return an authenticated `ChatGroq` client using `GROQ_API_KEY`."""
     cfg = settings or get_settings()
 
     if cfg.llm_provider != "groq":
@@ -57,53 +66,66 @@ def get_llm_client(settings: Settings | None = None) -> Groq:
             "before calling the Groq API."
         )
 
-    return Groq(api_key=api_key)
+    model_name = cfg.get_groq_model()
+    return ChatGroq(
+        model=model_name,
+        api_key=SecretStr(api_key),
+        temperature=temperature,
+        max_tokens=max_tokens,
+    )
+
+
+def translate_groq_error(exc: Exception, provider: str = "groq") -> LLMClientError:
+    """Map Groq SDK exceptions to project-level `LLMClientError` subclasses."""
+    if isinstance(exc, AuthenticationError):
+        return InvalidAPIKeyError(
+            f"Invalid API key for provider '{provider}'. "
+            "Verify GROQ_API_KEY in your .env file."
+        )
+    if isinstance(exc, RateLimitError):
+        return LLMRateLimitError(
+            f"Rate limit reached for provider '{provider}'. Please wait and try again."
+        )
+    if isinstance(exc, (APIConnectionError, APITimeoutError)):
+        return LLMConnectionError(
+            f"Could not connect to provider '{provider}': {exc}"
+        )
+    if isinstance(exc, APIStatusError):
+        return LLMClientError(
+            f"API error from '{provider}' (status {exc.status_code}): {exc.message}"
+        )
+    return LLMClientError(f"LLM error from '{provider}': {exc}")
 
 
 def test_llm_connection(
     prompt: str = DEFAULT_TEST_PROMPT,
     settings: Settings | None = None,
 ) -> str:
-    """Send a simple test request to the configured cloud AI API and return the reply."""
+    """Send a simple test request to Groq via `ChatGroq` and return the reply."""
     cfg = settings or get_settings()
-    client = get_llm_client(cfg)
+    client = get_llm_client(cfg, temperature=0.0, max_tokens=64)
 
     try:
-        response = client.chat.completions.create(
-            model=cfg.llm_model,
-            messages=[{"role": "user", "content": prompt}],
-            max_tokens=64,
-            temperature=0,
-        )
-    except AuthenticationError as exc:
-        raise InvalidAPIKeyError(
-            f"Invalid API key for provider '{cfg.llm_provider}'. "
-            "Verify GROQ_API_KEY in your .env file."
-        ) from exc
-    except RateLimitError as exc:
-        raise LLMRateLimitError(
-            f"Rate limit reached for provider '{cfg.llm_provider}'. "
-            "Please wait and try again."
-        ) from exc
-    except (APIConnectionError, APITimeoutError) as exc:
-        raise LLMConnectionError(
-            f"Could not connect to provider '{cfg.llm_provider}': {exc}"
-        ) from exc
-    except APIStatusError as exc:
-        raise LLMClientError(
-            f"API error from '{cfg.llm_provider}' (status {exc.status_code}): {exc.message}"
-        ) from exc
+        response = client.invoke([HumanMessage(content=prompt)])
+    except (
+        AuthenticationError,
+        RateLimitError,
+        APIConnectionError,
+        APITimeoutError,
+        APIStatusError,
+    ) as exc:
+        raise translate_groq_error(exc, cfg.llm_provider) from exc
 
-    content = response.choices[0].message.content if response.choices else None
+    content = str(response.content).strip() if response.content else ""
     if not content:
         raise LLMClientError(f"Empty response received from provider '{cfg.llm_provider}'.")
-    return content.strip()
+    return content
 
 
 def main() -> int:
-    """CLI entrypoint to verify the configured cloud LLM API connection."""
+    """CLI entrypoint to verify the configured Groq `ChatGroq` connection."""
     cfg = get_settings()
-    print(f"Testing connection to provider='{cfg.llm_provider}', model='{cfg.llm_model}'...")
+    print(f"Testing connection to provider='{cfg.llm_provider}', model='{cfg.get_groq_model()}'...")
     try:
         reply = test_llm_connection(settings=cfg)
     except LLMClientError as exc:

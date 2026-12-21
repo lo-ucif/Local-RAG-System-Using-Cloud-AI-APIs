@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import re
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from langchain_core.documents import Document
@@ -14,7 +15,6 @@ from langchain_core.vectorstores import VectorStoreRetriever
 
 from app.core.config import Settings
 from app.services.document_loader import load_documents_from_directory
-from app.services.embedding_service import MissingEmbeddingAPIKeyError
 from app.services.retriever import (
     DEFAULT_SEARCH_TYPE,
     DEFAULT_TOP_K,
@@ -113,7 +113,7 @@ def _seed_persistent_store(persist_dir: Path, embeddings: Embeddings) -> list[Do
 
 
 def test_default_retrieval_config_matches_spec() -> None:
-    cfg = Settings(_env_file=None, OPENAI_API_KEY=None)  # type: ignore[call-arg]
+    cfg = Settings(_env_file=None)  # type: ignore[call-arg]
     assert cfg.retrieval_top_k == DEFAULT_TOP_K == 3
     assert DEFAULT_SEARCH_TYPE == "similarity"
 
@@ -122,10 +122,15 @@ def test_get_retriever_reuses_phase_05_and_06_configuration(tmp_path: Path) -> N
     cfg = Settings(
         _env_file=None,  # type: ignore[call-arg]
         CHROMA_PERSIST_DIR=str(tmp_path / "chroma_db"),
-        OPENAI_API_KEY=None,
     )
-    with pytest.raises(MissingEmbeddingAPIKeyError):
-        get_retriever(settings=cfg)
+    fake_embeddings = SemanticFakeEmbeddings()
+    with patch(
+        "app.services.vector_store.get_embeddings_model",
+        return_value=fake_embeddings,
+    ) as mock_get:
+        retriever = get_retriever(settings=cfg)
+        assert isinstance(retriever, VectorStoreRetriever)
+        mock_get.assert_called_once()
 
 
 def test_semantic_search_retrieves_top_3_and_displays_results(tmp_path: Path) -> None:

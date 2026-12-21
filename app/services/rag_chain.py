@@ -1,11 +1,11 @@
-"""RAG question-answering chain built with modern LangChain LCEL.
+"""RAG question-answering chain built with modern LangChain LCEL and `ChatGroq`.
 
 Pipeline flow:
     User Question
         -> Retriever (Phase 07 / ChromaDB Phase 06)
         -> Context Builder
         -> ChatPromptTemplate (`app.prompts.rag_prompt`)
-        -> Existing Cloud LLM Client (Phase 02)
+        -> ChatGroq (Phase 02 `get_llm_client`)
         -> StrOutputParser
         -> Final Answer + Sources
 """
@@ -27,7 +27,7 @@ from groq import (
 from langchain_chroma import Chroma
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompt_values import ChatPromptValue
 from langchain_core.prompts import ChatPromptTemplate
@@ -38,11 +38,9 @@ from app.core.config import Settings, get_settings
 from app.prompts.rag_prompt import get_rag_prompt
 from app.services.embedding_service import EmbeddingServiceError
 from app.services.llm_client import (
-    InvalidAPIKeyError,
     LLMClientError,
-    LLMConnectionError,
-    LLMRateLimitError,
     get_llm_client,
+    translate_groq_error,
 )
 from app.services.retriever import RetrieverError, retrieve_documents
 from app.services.vector_store import VectorStoreError
@@ -91,7 +89,11 @@ def build_context(documents: Sequence[Document]) -> str:
         meta = doc.metadata or {}
         label = str(meta.get("filename") or meta.get("source") or f"document-{idx}")
         page = meta.get("page")
-        header = f"[Source {idx}: {label} | Page {page}]" if page is not None else f"[Source {idx}: {label}]"
+        header = (
+            f"[Source {idx}: {label} | Page {page}]"
+            if page is not None
+            else f"[Source {idx}: {label}]"
+        )
         blocks.append(f"{header}\n{doc.page_content.strip()}")
 
     return "\n\n---\n\n".join(blocks)
@@ -122,77 +124,34 @@ def extract_sources(documents: Sequence[Document]) -> list[SourceDocument]:
     return sources
 
 
-def _to_provider_messages(messages: Sequence[BaseMessage]) -> list[dict[str, str]]:
-    role_map = {
-        "system": "system",
-        "human": "user",
-        "user": "user",
-        "ai": "assistant",
-        "assistant": "assistant",
-    }
-    converted: list[dict[str, str]] = []
-    for message in messages:
-        if isinstance(message, SystemMessage):
-            role = "system"
-        elif isinstance(message, HumanMessage):
-            role = "user"
-        elif isinstance(message, AIMessage):
-            role = "assistant"
-        else:
-            role = role_map.get(message.type, "user")
-        converted.append({"role": role, "content": str(message.content)})
-    return converted
-
-
 def build_llm_runnable(
     settings: Settings | None = None,
     *,
     temperature: float = 0.0,
     max_tokens: int = 512,
 ) -> Runnable[ChatPromptValue, AIMessage]:
-    """Wrap the Phase 02 cloud LLM client as a LangChain `Runnable`.
-
-    Reuses `app.services.llm_client.get_llm_client()` so no duplicate LLM client
-    or credential configuration is created.
-    """
+    """Wrap the Phase 02 `ChatGroq` client as a LangChain `Runnable` with error translation."""
     cfg = settings or get_settings()
 
     def _invoke(prompt_value: ChatPromptValue) -> AIMessage:
-        client = get_llm_client(cfg)
-        provider_messages = _to_provider_messages(prompt_value.to_messages())
-
+        client = get_llm_client(cfg, temperature=temperature, max_tokens=max_tokens)
         try:
-            response = client.chat.completions.create(
-                model=cfg.llm_model,
-                messages=provider_messages,  # type: ignore[arg-type]
-                temperature=temperature,
-                max_tokens=max_tokens,
-            )
-        except AuthenticationError as exc:
-            raise InvalidAPIKeyError(
-                f"Invalid API key for provider '{cfg.llm_provider}'. "
-                "Verify GROQ_API_KEY in your .env file."
-            ) from exc
-        except RateLimitError as exc:
-            raise LLMRateLimitError(
-                f"Rate limit reached for provider '{cfg.llm_provider}'. "
-                "Please wait and try again."
-            ) from exc
-        except (APIConnectionError, APITimeoutError) as exc:
-            raise LLMConnectionError(
-                f"Could not connect to provider '{cfg.llm_provider}': {exc}"
-            ) from exc
-        except APIStatusError as exc:
-            raise LLMClientError(
-                f"API error from '{cfg.llm_provider}' (status {exc.status_code}): {exc.message}"
-            ) from exc
+            response = client.invoke(prompt_value.to_messages())
+        except (
+            AuthenticationError,
+            RateLimitError,
+            APIConnectionError,
+            APITimeoutError,
+            APIStatusError,
+        ) as exc:
+            raise translate_groq_error(exc, cfg.llm_provider) from exc
 
-        content = response.choices[0].message.content if response.choices else None
-        if not content or not content.strip():
+        content = str(response.content).strip() if response.content else ""
+        if not content:
             raise LLMClientError(
                 f"Empty response received from provider '{cfg.llm_provider}'."
             )
-        return AIMessage(content=content.strip())
+        return AIMessage(content=content)
 
     return RunnableLambda(_invoke)
 
@@ -205,7 +164,7 @@ def build_rag_generation_chain(
     temperature: float = 0.0,
     max_tokens: int = 512,
 ) -> Runnable[dict[str, str], str]:
-    """Compose the LCEL chain: `ChatPromptTemplate | Existing LLM | StrOutputParser`."""
+    """Compose the LCEL chain: `ChatPromptTemplate | ChatGroq | StrOutputParser`."""
     active_prompt = prompt or get_rag_prompt()
     active_llm = llm or build_llm_runnable(
         settings=settings,
@@ -230,21 +189,7 @@ def answer_question(
     temperature: float = 0.0,
     max_tokens: int = 512,
 ) -> RAGResponse:
-    """Execute the complete RAG pipeline for a user question.
-
-    Retrieves the top relevant chunks from ChromaDB (Phase 07), builds a
-    labeled context block, runs `ChatPromptTemplate | Existing LLM | StrOutputParser`,
-    and returns the answer alongside structured source metadata.
-
-    Raises:
-        InvalidQueryError: If `question` is empty, whitespace-only, or not a string.
-        EmbeddingServiceError: If embedding generation fails.
-        VectorStoreError: If ChromaDB initialization fails.
-        RetrieverError: If retrieval fails.
-        LLMClientError: If the configured cloud LLM API fails (auth, rate limit, network, etc.).
-        RAGGenerationError: For unexpected failures during generation.
-    """
-    # Phase 07 validates non-empty query and retrieves top-K documents from ChromaDB.
+    """Execute the complete RAG pipeline for a user question."""
     retrieved_docs = retrieve_documents(
         question,
         top_k=top_k,

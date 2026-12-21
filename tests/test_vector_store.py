@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from langchain_core.documents import Document
@@ -11,7 +12,6 @@ from langchain_core.embeddings import Embeddings
 
 from app.core.config import PROJECT_ROOT, Settings
 from app.services.document_loader import load_documents_from_directory
-from app.services.embedding_service import MissingEmbeddingAPIKeyError
 from app.services.text_splitter import split_documents
 from app.services.vector_store import (
     DEFAULT_COLLECTION_NAME,
@@ -55,7 +55,6 @@ def _fresh_settings(
         _env_file=None,  # type: ignore[call-arg]
         CHROMA_PERSIST_DIR=chroma_dir,
         CHROMA_COLLECTION_NAME=collection_name,
-        OPENAI_API_KEY=None,
     )
 
 
@@ -67,11 +66,15 @@ def test_default_vector_store_settings_match_spec() -> None:
 
 
 def test_get_vector_store_reuses_phase_05_embedding_model(tmp_path: Path) -> None:
-    # Without an explicit embedding_function override, Phase 05's get_embeddings_model()
-    # is invoked and enforces OPENAI_API_KEY presence.
     cfg = _fresh_settings(chroma_dir=str(tmp_path / "chroma_db"))
-    with pytest.raises(MissingEmbeddingAPIKeyError):
-        get_vector_store(settings=cfg)
+    fake_embeddings = FakeEmbeddings()
+    with patch(
+        "app.services.vector_store.get_embeddings_model",
+        return_value=fake_embeddings,
+    ) as mock_get:
+        store = get_vector_store(settings=cfg)
+        assert store._embedding_function is fake_embeddings
+        mock_get.assert_called_once()
 
 
 def test_end_to_end_load_split_store_persist_and_prevent_duplicates(tmp_path: Path) -> None:

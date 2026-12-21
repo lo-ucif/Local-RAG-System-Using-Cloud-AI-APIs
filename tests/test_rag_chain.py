@@ -5,7 +5,6 @@ from __future__ import annotations
 import math
 import re
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import httpx
@@ -276,7 +275,7 @@ def test_groq_api_errors_are_translated_via_phase_02_exceptions(
 ) -> None:
     cfg = Settings(_env_file=None, LLM_PROVIDER="groq", GROQ_API_KEY="test-key")  # type: ignore[call-arg]
     mock_client = MagicMock()
-    mock_client.chat.completions.create.side_effect = sdk_error
+    mock_client.invoke.side_effect = sdk_error
 
     fake_retriever = MagicMock()
     fake_retriever.invoke.return_value = [
@@ -293,9 +292,7 @@ def test_groq_api_errors_are_translated_via_phase_02_exceptions(
 def test_build_llm_runnable_pipes_with_str_output_parser() -> None:
     cfg = Settings(_env_file=None, LLM_PROVIDER="groq", GROQ_API_KEY="test-key")  # type: ignore[call-arg]
     mock_client = MagicMock()
-    mock_client.chat.completions.create.return_value = SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(content="  Grounded answer.  "))]
-    )
+    mock_client.invoke.return_value = AIMessage(content="  Grounded answer.  ")
 
     fake_retriever = MagicMock()
     fake_retriever.invoke.return_value = [
@@ -308,7 +305,7 @@ def test_build_llm_runnable_pipes_with_str_output_parser() -> None:
     assert response.answer == "Grounded answer."
     assert response.sources[0].filename == "facts.txt"
     assert response.sources[0].page == 0
-    mock_client.chat.completions.create.assert_called_once()
+    mock_client.invoke.assert_called_once()
 
 
 def test_unexpected_generation_error_is_wrapped() -> None:

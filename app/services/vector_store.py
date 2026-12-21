@@ -146,7 +146,7 @@ def get_vector_store(
 ) -> Chroma:
     """Initialize and return a persistent `Chroma` vector store instance.
 
-    Reuses the Phase 05 OpenAI embedding model via `get_embeddings_model()` when
+    Reuses the Phase 05 HuggingFace embedding model via `get_embeddings_model()` when
     no explicit `embedding_function` is supplied.
 
     Args:

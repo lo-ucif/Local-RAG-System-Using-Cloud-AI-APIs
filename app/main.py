@@ -30,12 +30,9 @@ from app.services.document_service import (
     DocumentUploadTooLargeError,
 )
 from app.services.embedding_service import (
-    EmbeddingConnectionError,
-    EmbeddingRateLimitError,
+    EmbeddingInitializationError,
     EmbeddingServiceError,
-    InvalidEmbeddingAPIKeyError,
     InvalidEmbeddingInputError,
-    MissingEmbeddingAPIKeyError,
 )
 from app.services.llm_client import (
     InvalidAPIKeyError,
@@ -83,17 +80,15 @@ def _register_exception_handlers(application: FastAPI) -> None:
         DocumentRecordNotFoundError,
         DocumentNotFoundError,
     )
-    rate_limit_types = (LLMRateLimitError, EmbeddingRateLimitError)
+    rate_limit_types = (LLMRateLimitError,)
     service_unavailable_types = (
         MissingAPIKeyError,
-        MissingEmbeddingAPIKeyError,
         MissingSecretKeyError,
         LLMConnectionError,
-        EmbeddingConnectionError,
+        EmbeddingInitializationError,
     )
     bad_gateway_types = (
         InvalidAPIKeyError,
-        InvalidEmbeddingAPIKeyError,
         LLMClientError,
         EmbeddingServiceError,
         VectorStoreError,

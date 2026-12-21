@@ -10,7 +10,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 ENV_FILE = PROJECT_ROOT / ".env"
 
-SupportedProvider = Literal["groq", "openai", "gemini"]
+SupportedProvider = Literal["groq", "gemini"]
 
 
 class Settings(BaseSettings):
@@ -28,8 +28,9 @@ class Settings(BaseSettings):
     app_host: str = Field(default="127.0.0.1", alias="APP_HOST")
     app_port: int = Field(default=8000, alias="APP_PORT", ge=1, le=65535)
 
-    # Cloud AI Provider Configuration
+    # Cloud AI Provider Configuration (Groq)
     llm_provider: SupportedProvider = Field(default="groq", alias="LLM_PROVIDER")
+    groq_model: str | None = Field(default=None, alias="GROQ_MODEL")
     llm_model: str = Field(
         default="openai/gpt-oss-20b",
         alias="LLM_MODEL",
@@ -38,7 +39,6 @@ class Settings(BaseSettings):
 
     # Cloud AI API Keys (never hardcoded; stored as SecretStr to prevent accidental logging)
     groq_api_key: SecretStr | None = Field(default=None, alias="GROQ_API_KEY")
-    openai_api_key: SecretStr | None = Field(default=None, alias="OPENAI_API_KEY")
     gemini_api_key: SecretStr | None = Field(default=None, alias="GEMINI_API_KEY")
 
     # Local persistent paths (Phase 06 vector store & Phase 03 documents)
@@ -54,9 +54,9 @@ class Settings(BaseSettings):
     chunk_size: int = Field(default=1000, alias="CHUNK_SIZE", gt=0)
     chunk_overlap: int = Field(default=200, alias="CHUNK_OVERLAP", ge=0)
 
-    # Embedding configuration (Phase 05)
+    # Embedding configuration (HuggingFace Sentence Transformers, 384-dim)
     embedding_model: str = Field(
-        default="text-embedding-3-small",
+        default="sentence-transformers/all-MiniLM-L6-v2",
         alias="EMBEDDING_MODEL",
         min_length=1,
     )
@@ -104,7 +104,7 @@ class Settings(BaseSettings):
             return value.strip().lower()
         return value
 
-    @field_validator("llm_model", "embedding_model", "chroma_collection_name", mode="before")
+    @field_validator("llm_model", "groq_model", "embedding_model", "chroma_collection_name", mode="before")
     @classmethod
     def strip_model(cls, value: object) -> object:
         if isinstance(value, str):
@@ -146,12 +146,17 @@ class Settings(BaseSettings):
         raw = self.secret_key.get_secret_value().strip()
         return raw or None
 
+    def get_groq_model(self) -> str:
+        """Return the active Groq model name (prefers `GROQ_MODEL`, falls back to `LLM_MODEL`)."""
+        if self.groq_model:
+            return self.groq_model
+        return self.llm_model
+
     def get_api_key_for_provider(self, provider: SupportedProvider | None = None) -> str | None:
         """Return the raw API key for the given (or active) provider, or None if unset."""
         target = provider or self.llm_provider
         secret_map: dict[SupportedProvider, SecretStr | None] = {
             "groq": self.groq_api_key,
-            "openai": self.openai_api_key,
             "gemini": self.gemini_api_key,
         }
         secret = secret_map.get(target)
