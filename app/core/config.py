@@ -68,6 +68,17 @@ class Settings(BaseSettings):
     chat_history_limit: int = Field(default=10, alias="CHAT_HISTORY_LIMIT", gt=0)
     database_url: SecretStr | None = Field(default=None, alias="DATABASE_URL")
 
+    # FastAPI server settings (Phase 10)
+    cors_origins: list[str] = Field(
+        default_factory=lambda: ["http://localhost:3000", "http://localhost:5173"],
+        alias="CORS_ORIGINS",
+    )
+    max_upload_size_mb: int = Field(default=10, alias="MAX_UPLOAD_SIZE_MB", gt=0)
+
+    @property
+    def max_upload_size_bytes(self) -> int:
+        return self.max_upload_size_mb * 1024 * 1024
+
     @model_validator(mode="after")
     def validate_chunk_settings(self) -> "Settings":
         if self.chunk_overlap >= self.chunk_size:
@@ -89,6 +100,13 @@ class Settings(BaseSettings):
     def strip_model(cls, value: object) -> object:
         if isinstance(value, str):
             return value.strip()
+        return value
+
+    @field_validator("cors_origins", mode="before")
+    @classmethod
+    def parse_cors_origins(cls, value: object) -> object:
+        if isinstance(value, str):
+            return [origin.strip() for origin in value.split(",") if origin.strip()]
         return value
 
     def get_api_key_for_provider(self, provider: SupportedProvider | None = None) -> str | None:
