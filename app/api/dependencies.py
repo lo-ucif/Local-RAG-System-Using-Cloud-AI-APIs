@@ -10,8 +10,9 @@ from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
-from app.core.database import get_db
+from app.core.database import get_db, get_session_factory
 from app.core.security import InvalidTokenError, decode_access_token
+from app.memory.chat_history import PostgresChatHistoryStore
 from app.models.user import User
 from app.services.conversation_service import ConversationService
 from app.services.document_service import DocumentService
@@ -25,14 +26,23 @@ oauth2_scheme = OAuth2PasswordBearer(
 
 @lru_cache(maxsize=1)
 def get_conversation_service() -> ConversationService:
-    """Return the shared `ConversationService` instance."""
-    return ConversationService(settings=get_settings())
+    """Return the shared `ConversationService` backed by PostgreSQL/SQLite history."""
+    settings = get_settings()
+    history_store = PostgresChatHistoryStore(
+        session_factory=get_session_factory(),
+        max_messages=settings.chat_history_limit,
+    )
+    return ConversationService(history_store=history_store, settings=settings)
 
 
 @lru_cache(maxsize=1)
 def get_document_service() -> DocumentService:
-    """Return the shared `DocumentService` instance."""
-    return DocumentService(settings=get_settings())
+    """Return the shared `DocumentService` backed by PostgreSQL/SQLite metadata."""
+    settings = get_settings()
+    return DocumentService(
+        settings=settings,
+        session_factory=get_session_factory(),
+    )
 
 
 def get_current_user(

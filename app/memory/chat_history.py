@@ -15,12 +15,16 @@ from typing import Any
 from uuid import uuid4
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+from sqlalchemy import delete, func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.models.conversation import (
     ConversationMessage,
     ConversationSession,
     MessageRole,
 )
+from app.models.conversation_db import ConversationModel, MessageModel
 
 DEFAULT_MAX_MESSAGES = 10
 
@@ -251,28 +255,50 @@ class InMemoryChatHistoryStore(BaseChatHistoryStore):
 
 
 class PostgresChatHistoryStore(BaseChatHistoryStore):
-    """Architectural placeholder for PostgreSQL-backed persistent chat history.
+    """SQLAlchemy-backed persistent chat history store (Neon PostgreSQL / SQLite).
 
-    Target relational schema (independent of ChromaDB):
-        - `conversation_sessions(session_id PK, created_at, updated_at)`
-        - `conversation_messages(id PK, session_id FK, role, content, metadata JSONB, timestamp)`
-
-    Configure `DATABASE_URL` in `.env` and install a PostgreSQL driver (e.g., `psycopg`)
-    before wiring the SQL implementation.
+    Persists conversations and messages in relational tables (`conversations`,
+    `messages`) while keeping ChromaDB strictly responsible for vector storage.
     """
 
-    def __init__(self, database_url: str, max_messages: int = DEFAULT_MAX_MESSAGES) -> None:
-        if not database_url or not database_url.strip():
-            raise InvalidHistoryConfigError("database_url must not be empty.")
-        self.database_url = database_url.strip()
+    def __init__(
+        self,
+        session_factory: sessionmaker[Session] | None = None,
+        *,
+        database_url: str | None = None,
+        max_messages: int = DEFAULT_MAX_MESSAGES,
+    ) -> None:
         self.max_messages = validate_message_limit(max_messages)
+        if session_factory is not None:
+            self._session_factory = session_factory
+        else:
+            from app.core.database import get_session_factory
 
-    def _not_implemented(self) -> Any:
-        raise NotImplementedError(
-            "PostgreSQL chat history persistence is not enabled yet. "
-            "Set DATABASE_URL and implement the database queries in "
-            "`PostgresChatHistoryStore`, or use `InMemoryChatHistoryStore`."
+            self._session_factory = get_session_factory(database_url)
+
+    def _to_session_model(self, db: Session, record: ConversationModel) -> ConversationSession:
+        count = int(
+            db.scalar(
+                select(func.count(MessageModel.id)).where(
+                    MessageModel.session_id == record.session_id
+                )
+            )
+            or 0
         )
+        return ConversationSession(
+            session_id=record.session_id,
+            owner_id=record.owner_id,
+            created_at=record.created_at,
+            updated_at=record.updated_at,
+            message_count=count,
+        )
+
+    def _require_record(self, db: Session, session_id: str) -> ConversationModel:
+        cleaned_id = validate_session_id(session_id)
+        record = db.get(ConversationModel, cleaned_id)
+        if record is None:
+            raise SessionNotFoundError(f"Conversation session '{cleaned_id}' was not found.")
+        return record
 
     def create_session(
         self,
@@ -280,16 +306,43 @@ class PostgresChatHistoryStore(BaseChatHistoryStore):
         *,
         owner_id: str | None = None,
     ) -> ConversationSession:
-        return self._not_implemented()
+        resolved_id = uuid4().hex if session_id is None else validate_session_id(session_id)
+        now = datetime.now(UTC)
+        record = ConversationModel(
+            session_id=resolved_id,
+            owner_id=owner_id,
+            created_at=now,
+            updated_at=now,
+        )
+        with self._session_factory() as db:
+            db.add(record)
+            try:
+                db.commit()
+            except IntegrityError as exc:
+                db.rollback()
+                raise SessionAlreadyExistsError(
+                    f"Conversation session '{resolved_id}' already exists."
+                ) from exc
+            db.refresh(record)
+            return self._to_session_model(db, record)
 
     def session_exists(self, session_id: str) -> bool:
-        return self._not_implemented()
+        cleaned_id = validate_session_id(session_id)
+        with self._session_factory() as db:
+            return db.get(ConversationModel, cleaned_id) is not None
 
     def get_session(self, session_id: str) -> ConversationSession:
-        return self._not_implemented()
+        with self._session_factory() as db:
+            record = self._require_record(db, session_id)
+            return self._to_session_model(db, record)
 
     def list_sessions(self, *, owner_id: str | None = None) -> list[ConversationSession]:
-        return self._not_implemented()
+        stmt = select(ConversationModel).order_by(ConversationModel.updated_at.desc())
+        if owner_id is not None:
+            stmt = stmt.where(ConversationModel.owner_id == owner_id)
+        with self._session_factory() as db:
+            records = db.scalars(stmt).all()
+            return [self._to_session_model(db, record) for record in records]
 
     def add_message(
         self,
@@ -298,7 +351,43 @@ class PostgresChatHistoryStore(BaseChatHistoryStore):
         content: str,
         metadata: dict[str, Any] | None = None,
     ) -> ConversationMessage:
-        return self._not_implemented()
+        if not isinstance(content, str) or not content.strip():
+            raise ChatHistoryError("Message content must be a non-empty string.")
+
+        now = datetime.now(UTC)
+        cleaned_content = content.strip()
+        meta_copy = dict(metadata) if metadata else {}
+
+        with self._session_factory() as db:
+            record = self._require_record(db, session_id)
+            db_msg = MessageModel(
+                session_id=record.session_id,
+                role=role,
+                content=cleaned_content,
+                metadata_json=meta_copy,
+                timestamp=now,
+            )
+            db.add(db_msg)
+            record.updated_at = now
+            db.flush()
+
+            excess_ids = db.scalars(
+                select(MessageModel.id)
+                .where(MessageModel.session_id == record.session_id)
+                .order_by(MessageModel.id.desc())
+                .offset(self.max_messages)
+            ).all()
+            if excess_ids:
+                db.execute(delete(MessageModel).where(MessageModel.id.in_(excess_ids)))
+
+            db.commit()
+            db.refresh(db_msg)
+            return ConversationMessage(
+                role=role,
+                content=db_msg.content,
+                timestamp=db_msg.timestamp,
+                metadata=dict(db_msg.metadata_json or {}),
+            )
 
     def get_messages(
         self,
@@ -306,10 +395,36 @@ class PostgresChatHistoryStore(BaseChatHistoryStore):
         *,
         limit: int | None = None,
     ) -> list[ConversationMessage]:
-        return self._not_implemented()
+        resolved_limit = None if limit is None else validate_message_limit(limit)
+        with self._session_factory() as db:
+            record = self._require_record(db, session_id)
+            stmt = (
+                select(MessageModel)
+                .where(MessageModel.session_id == record.session_id)
+                .order_by(MessageModel.id.desc())
+            )
+            if resolved_limit is not None:
+                stmt = stmt.limit(resolved_limit)
+            rows = list(reversed(db.scalars(stmt).all()))
+            return [
+                ConversationMessage(
+                    role="user" if row.role == "user" else "ai",
+                    content=row.content,
+                    timestamp=row.timestamp,
+                    metadata=dict(row.metadata_json or {}),
+                )
+                for row in rows
+            ]
 
     def clear_messages(self, session_id: str) -> None:
-        return self._not_implemented()
+        with self._session_factory() as db:
+            record = self._require_record(db, session_id)
+            db.execute(delete(MessageModel).where(MessageModel.session_id == record.session_id))
+            record.updated_at = datetime.now(UTC)
+            db.commit()
 
     def delete_session(self, session_id: str) -> None:
-        return self._not_implemented()
+        with self._session_factory() as db:
+            record = self._require_record(db, session_id)
+            db.delete(record)
+            db.commit()

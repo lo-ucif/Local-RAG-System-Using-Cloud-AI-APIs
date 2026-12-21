@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 
 from app.api.v1.router import api_router
 from app.core.config import get_settings
-from app.core.database import init_db
+from app.core.database import check_db_connection, init_db, is_postgresql_url
 from app.core.security import InvalidTokenError, MissingSecretKeyError
 from app.memory.chat_history import (
     InvalidSessionIdError,
@@ -162,7 +162,10 @@ def _register_exception_handlers(application: FastAPI) -> None:
 @asynccontextmanager
 async def _lifespan(application: FastAPI) -> AsyncGenerator[None]:
     settings_provider = application.dependency_overrides.get(get_settings, get_settings)
-    init_db(settings_provider().get_database_url())
+    db_url = settings_provider().get_database_url()
+    # PostgreSQL schemas are managed explicitly via Alembic migrations.
+    if not is_postgresql_url(db_url):
+        init_db(db_url)
     yield
 
 
@@ -202,6 +205,20 @@ def create_app() -> FastAPI:
             "version": application.version,
             "environment": settings.app_env,
         }
+
+    @application.get("/health/db", tags=["Health"], summary="Database connectivity check")
+    def database_health_check() -> JSONResponse:
+        settings_provider = application.dependency_overrides.get(get_settings, get_settings)
+        db_url = settings_provider().get_database_url()
+        try:
+            info = check_db_connection(db_url)
+        except RuntimeError:
+            return _error_response(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "DatabaseUnavailable",
+                "Unable to connect to the database.",
+            )
+        return JSONResponse(status_code=status.HTTP_200_OK, content=info)
 
     return application
 

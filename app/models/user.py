@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
 from sqlalchemy import Boolean, DateTime, String
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
+
+if TYPE_CHECKING:
+    from app.models.conversation_db import ConversationModel
+    from app.models.document_record import DocumentRecordModel
 
 UserRole = Literal["user", "admin"]
 
@@ -48,4 +52,17 @@ class User(Base):
         DateTime(timezone=True),
         nullable=False,
         default=lambda: datetime.now(UTC),
+    )
+
+    documents: Mapped[list[DocumentRecordModel]] = relationship(
+        "DocumentRecordModel",
+        back_populates="owner",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+    conversations: Mapped[list[ConversationModel]] = relationship(
+        "ConversationModel",
+        back_populates="owner",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
     )

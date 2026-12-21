@@ -16,8 +16,11 @@ from typing import Any
 from langchain_chroma import Chroma
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
+from sqlalchemy import select
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import PROJECT_ROOT, Settings, get_settings
+from app.models.document_record import DocumentRecordModel
 from app.schemas.document import DocumentRecord
 from app.services.document_loader import (
     SUPPORTED_EXTENSIONS,
@@ -79,6 +82,7 @@ class DocumentService:
         embedding_function: Embeddings | None = None,
         persist_directory: str | Path | None = None,
         collection_name: str | None = None,
+        session_factory: sessionmaker[Session] | None = None,
     ) -> None:
         self._settings = settings or get_settings()
         raw_docs_dir = (
@@ -93,6 +97,7 @@ class DocumentService:
         self._embedding_function = embedding_function
         self._persist_directory = persist_directory
         self._collection_name = collection_name
+        self._session_factory = session_factory
 
     def _get_store(self) -> Chroma:
         if self._vector_store is not None:
@@ -135,7 +140,8 @@ class DocumentService:
         self._documents_dir.mkdir(parents=True, exist_ok=True)
         stored_path = self._documents_dir / f"{document_id}_{clean_name}"
         existed_before = stored_path.exists()
-        uploaded_at = datetime.now(UTC).isoformat()
+        uploaded_at_dt = datetime.now(UTC)
+        uploaded_at = uploaded_at_dt.isoformat()
 
         stored_path.write_bytes(content)
         try:
@@ -162,6 +168,28 @@ class DocumentService:
                 tagged_chunks,
                 vector_store=self._get_store(),
             )
+
+            # Persist document metadata in PostgreSQL/SQLite (vectors remain in ChromaDB).
+            if self._session_factory is not None and owner_id is not None:
+                with self._session_factory() as db:
+                    existing_doc = db.get(DocumentRecordModel, document_id)
+                    if existing_doc is None:
+                        db.add(
+                            DocumentRecordModel(
+                                id=document_id,
+                                owner_id=owner_id,
+                                filename=clean_name,
+                                file_type=extension.lstrip("."),
+                                file_size_bytes=len(content),
+                                chunk_count=len(tagged_chunks),
+                                storage_path=str(stored_path),
+                                uploaded_at=uploaded_at_dt,
+                            )
+                        )
+                    else:
+                        existing_doc.chunk_count = len(tagged_chunks)
+                        existing_doc.uploaded_at = uploaded_at_dt
+                    db.commit()
         except Exception:
             if not existed_before and stored_path.exists():
                 stored_path.unlink(missing_ok=True)
@@ -179,7 +207,25 @@ class DocumentService:
         )
 
     def list_documents(self, *, owner_id: str | None = None) -> list[DocumentRecord]:
-        """List documents indexed in ChromaDB (filtered to `owner_id` when provided)."""
+        """List documents from PostgreSQL metadata (or ChromaDB if no DB session factory)."""
+        if self._session_factory is not None:
+            stmt = select(DocumentRecordModel).order_by(DocumentRecordModel.filename.asc())
+            if owner_id is not None:
+                stmt = stmt.where(DocumentRecordModel.owner_id == owner_id)
+            with self._session_factory() as db:
+                rows = db.scalars(stmt).all()
+                return [
+                    DocumentRecord(
+                        document_id=row.id,
+                        filename=row.filename,
+                        file_type=row.file_type,
+                        file_size_bytes=row.file_size_bytes,
+                        chunk_count=row.chunk_count,
+                        uploaded_at=row.uploaded_at.isoformat() if row.uploaded_at else None,
+                    )
+                    for row in rows
+                ]
+
         store = self._get_store()
         try:
             if owner_id is not None:
@@ -264,5 +310,12 @@ class DocumentService:
             for file_path in self._documents_dir.glob(f"{cleaned_id}_*"):
                 if file_path.is_file():
                     file_path.unlink(missing_ok=True)
+
+        if self._session_factory is not None:
+            with self._session_factory() as db:
+                row = db.get(DocumentRecordModel, cleaned_id)
+                if row is not None and (owner_id is None or row.owner_id == owner_id):
+                    db.delete(row)
+                    db.commit()
 
         return len(matching_ids)

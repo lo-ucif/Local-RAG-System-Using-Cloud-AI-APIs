@@ -307,9 +307,30 @@ def test_unexpected_rewrite_error_is_wrapped(tmp_path: Path) -> None:
         broken_service.ask("rewrite-err", "Tell me more about it?")
 
 
-def test_postgres_store_placeholder_raises_not_implemented() -> None:
-    pg_store = PostgresChatHistoryStore("postgresql://user:pass@localhost:5432/rag")
-    with pytest.raises(NotImplementedError):
-        pg_store.create_session("s1")
-    with pytest.raises(InvalidHistoryConfigError):
-        PostgresChatHistoryStore("   ")
+def test_postgres_store_persists_sessions_and_messages(tmp_path: Path) -> None:
+    from app.core.database import get_session_factory, init_db
+
+    db_url = f"sqlite:///{(tmp_path / 'chat_store.db').resolve().as_posix()}"
+    init_db(db_url)
+    pg_store = PostgresChatHistoryStore(
+        session_factory=get_session_factory(db_url),
+        max_messages=4,
+    )
+    session = pg_store.create_session("pg-s1")
+    assert session.session_id == "pg-s1"
+    assert pg_store.session_exists("pg-s1") is True
+
+    for i in range(1, 4):
+        pg_store.add_message("pg-s1", "user", f"Q{i}")
+        pg_store.add_message("pg-s1", "ai", f"A{i}", metadata={"turn": i})
+
+    # History limit (4) should keep only turns 2 and 3.
+    messages = pg_store.get_messages("pg-s1")
+    assert [m.content for m in messages] == ["Q2", "A2", "Q3", "A3"]
+    assert messages[1].metadata["turn"] == 2
+
+    pg_store.clear_messages("pg-s1")
+    assert pg_store.get_messages("pg-s1") == []
+
+    pg_store.delete_session("pg-s1")
+    assert pg_store.session_exists("pg-s1") is False
