@@ -5,7 +5,7 @@ Pipeline flow:
         -> Retriever (Phase 07 / ChromaDB Phase 06)
         -> Context Builder
         -> ChatPromptTemplate (`app.prompts.rag_prompt`)
-        -> ChatGroq (Phase 02 `get_llm_client`)
+        -> ChatGroq (Phase 02 `get_llm_client` + retry + robust extraction)
         -> StrOutputParser
         -> Final Answer + Sources
 """
@@ -17,13 +17,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from groq import (
-    APIConnectionError,
-    APIStatusError,
-    APITimeoutError,
-    AuthenticationError,
-    RateLimitError,
-)
 from langchain_chroma import Chroma
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
@@ -39,8 +32,9 @@ from app.prompts.rag_prompt import get_rag_prompt
 from app.services.embedding_service import EmbeddingServiceError
 from app.services.llm_client import (
     LLMClientError,
+    extract_response_text,
     get_llm_client,
-    translate_groq_error,
+    invoke_with_retry,
 )
 from app.services.retriever import RetrieverError, retrieve_documents
 from app.services.vector_store import VectorStoreError
@@ -127,30 +121,27 @@ def extract_sources(documents: Sequence[Document]) -> list[SourceDocument]:
 def build_llm_runnable(
     settings: Settings | None = None,
     *,
-    temperature: float = 0.0,
-    max_tokens: int = 512,
+    temperature: float | None = None,
+    max_tokens: int | None = None,
 ) -> Runnable[ChatPromptValue, AIMessage]:
-    """Wrap the Phase 02 `ChatGroq` client as a LangChain `Runnable` with error translation."""
+    """Wrap the Phase 02 `ChatGroq` client with retries, logging, and robust extraction."""
     cfg = settings or get_settings()
 
     def _invoke(prompt_value: ChatPromptValue) -> AIMessage:
         client = get_llm_client(cfg, temperature=temperature, max_tokens=max_tokens)
-        try:
-            response = client.invoke(prompt_value.to_messages())
-        except (
-            AuthenticationError,
-            RateLimitError,
-            APIConnectionError,
-            APITimeoutError,
-            APIStatusError,
-        ) as exc:
-            raise translate_groq_error(exc, cfg.llm_provider) from exc
-
-        content = str(response.content).strip() if response.content else ""
-        if not content:
-            raise LLMClientError(
-                f"Empty response received from provider '{cfg.llm_provider}'."
-            )
+        model_name = cfg.get_groq_model()
+        response = invoke_with_retry(
+            client,
+            prompt_value.to_messages(),
+            provider=cfg.llm_provider,
+            model=model_name,
+            max_retries=cfg.llm_max_retries,
+        )
+        content = extract_response_text(
+            response,
+            provider=cfg.llm_provider,
+            model=model_name,
+        )
         return AIMessage(content=content)
 
     return RunnableLambda(_invoke)
@@ -161,8 +152,8 @@ def build_rag_generation_chain(
     llm: Runnable[Any, Any] | None = None,
     prompt: ChatPromptTemplate | None = None,
     settings: Settings | None = None,
-    temperature: float = 0.0,
-    max_tokens: int = 512,
+    temperature: float | None = None,
+    max_tokens: int | None = None,
 ) -> Runnable[dict[str, str], str]:
     """Compose the LCEL chain: `ChatPromptTemplate | ChatGroq | StrOutputParser`."""
     active_prompt = prompt or get_rag_prompt()
@@ -186,8 +177,8 @@ def answer_question(
     persist_directory: str | Path | None = None,
     embedding_function: Embeddings | None = None,
     settings: Settings | None = None,
-    temperature: float = 0.0,
-    max_tokens: int = 512,
+    temperature: float | None = None,
+    max_tokens: int | None = None,
 ) -> RAGResponse:
     """Execute the complete RAG pipeline for a user question."""
     retrieved_docs = retrieve_documents(

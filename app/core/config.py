@@ -36,6 +36,10 @@ class Settings(BaseSettings):
         alias="LLM_MODEL",
         min_length=1,
     )
+    llm_max_tokens: int = Field(default=2048, alias="LLM_MAX_TOKENS", gt=0)
+    llm_temperature: float = Field(default=0.0, alias="LLM_TEMPERATURE", ge=0.0, le=2.0)
+    llm_request_timeout: float = Field(default=30.0, alias="LLM_REQUEST_TIMEOUT", gt=0)
+    llm_max_retries: int = Field(default=2, alias="LLM_MAX_RETRIES", ge=0, le=5)
 
     # Cloud AI API Keys (never hardcoded; stored as SecretStr to prevent accidental logging)
     groq_api_key: SecretStr | None = Field(default=None, alias="GROQ_API_KEY")
