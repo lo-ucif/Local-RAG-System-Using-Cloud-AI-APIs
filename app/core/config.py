@@ -64,6 +64,10 @@ class Settings(BaseSettings):
     # Retrieval configuration (Phase 07)
     retrieval_top_k: int = Field(default=3, alias="RETRIEVAL_TOP_K", gt=0)
 
+    # Conversation memory & future PostgreSQL persistence (Phase 09)
+    chat_history_limit: int = Field(default=10, alias="CHAT_HISTORY_LIMIT", gt=0)
+    database_url: SecretStr | None = Field(default=None, alias="DATABASE_URL")
+
     @model_validator(mode="after")
     def validate_chunk_settings(self) -> "Settings":
         if self.chunk_overlap >= self.chunk_size:

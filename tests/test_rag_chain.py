@@ -112,8 +112,10 @@ class ContextCheckingLLM:
     def as_runnable(self) -> RunnableLambda[ChatPromptValue, AIMessage]:
         def _respond(prompt_value: ChatPromptValue) -> AIMessage:
             rendered = "\n".join(str(m.content) for m in prompt_value.to_messages())
+            human_text = str(prompt_value.to_messages()[-1].content)
+            question_part = human_text.split("Question:", maxsplit=1)[-1].lower()
             self.received_prompts.append(rendered)
-            if "rag_documents collection" in rendered and "chromadb" in rendered.lower():
+            if "rag_documents collection" in rendered and "chromadb" in question_part:
                 return AIMessage(
                     content=(
                         "ChromaDB stores document chunks, embeddings, and metadata in the "
