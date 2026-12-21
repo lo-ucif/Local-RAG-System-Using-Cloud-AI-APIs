@@ -77,6 +77,7 @@ def get_retriever(
     *,
     top_k: int | None = None,
     search_type: str = DEFAULT_SEARCH_TYPE,
+    owner_id: str | None = None,
     vector_store: Chroma | None = None,
     collection_name: str | None = None,
     persist_directory: str | Path | None = None,
@@ -116,9 +117,13 @@ def get_retriever(
         settings=cfg,
     )
 
+    search_kwargs: dict[str, object] = {"k": resolved_k}
+    if owner_id is not None:
+        search_kwargs["filter"] = {"owner_id": owner_id}
+
     return store.as_retriever(
         search_type=resolved_search_type,
-        search_kwargs={"k": resolved_k},
+        search_kwargs=search_kwargs,
     )
 
 
@@ -127,6 +132,7 @@ def retrieve_documents(
     *,
     top_k: int | None = None,
     search_type: str = DEFAULT_SEARCH_TYPE,
+    owner_id: str | None = None,
     vector_store: Chroma | None = None,
     retriever: BaseRetriever | None = None,
     collection_name: str | None = None,
@@ -161,15 +167,21 @@ def retrieve_documents(
         RetrievalOperationError: If semantic search fails unexpectedly.
     """
     cleaned_query = _validate_query(query)
-    active_retriever = retriever or get_retriever(
-        top_k=top_k,
-        search_type=search_type,
-        vector_store=vector_store,
-        collection_name=collection_name,
-        persist_directory=persist_directory,
-        embedding_function=embedding_function,
-        settings=settings,
-    )
+    if retriever is not None and owner_id is not None:
+        # When an explicit retriever is injected alongside owner_id, filter results defensively
+        # if it wraps a vector store that wasn't already configured with a filter.
+        active_retriever = retriever
+    else:
+        active_retriever = retriever or get_retriever(
+            top_k=top_k,
+            search_type=search_type,
+            owner_id=owner_id,
+            vector_store=vector_store,
+            collection_name=collection_name,
+            persist_directory=persist_directory,
+            embedding_function=embedding_function,
+            settings=settings,
+        )
 
     try:
         results = active_retriever.invoke(cleaned_query)
@@ -179,6 +191,9 @@ def retrieve_documents(
         raise RetrievalOperationError(
             f"Semantic search failed for query '{cleaned_query}': {exc}"
         ) from exc
+
+    if owner_id is not None and retriever is not None:
+        results = [doc for doc in results if doc.metadata.get("owner_id") == owner_id]
 
     return [
         Document(

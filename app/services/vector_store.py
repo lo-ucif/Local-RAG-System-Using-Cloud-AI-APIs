@@ -129,10 +129,11 @@ def generate_chunk_id(document: Document) -> str:
     across repeated ingestion runs while distinct sources stay separate.
     """
     metadata = document.metadata or {}
+    owner_id = str(metadata.get("owner_id", ""))
     source = str(metadata.get("file_path") or metadata.get("source") or "")
     page = str(metadata.get("page", ""))
     chunk_index = str(metadata.get("chunk_index", ""))
-    payload = f"{source}\0{page}\0{chunk_index}\0{document.page_content}"
+    payload = f"{owner_id}\0{source}\0{page}\0{chunk_index}\0{document.page_content}"
     return hashlib.sha256(payload.encode()).hexdigest()
 
 

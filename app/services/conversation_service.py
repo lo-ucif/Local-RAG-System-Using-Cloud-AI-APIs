@@ -31,6 +31,7 @@ from app.core.config import Settings, get_settings
 from app.memory.chat_history import (
     BaseChatHistoryStore,
     InMemoryChatHistoryStore,
+    SessionNotFoundError,
     to_langchain_messages,
 )
 from app.models.conversation import ConversationMessage, ConversationSession
@@ -106,34 +107,59 @@ class ConversationService:
         """Return the underlying chat history storage backend."""
         return self._history_store
 
-    def create_session(self, session_id: str | None = None) -> ConversationSession:
+    def _require_owned_session(
+        self,
+        session_id: str,
+        owner_id: str | None = None,
+    ) -> ConversationSession:
+        session = self._history_store.get_session(session_id)
+        if owner_id is not None and session.owner_id != owner_id:
+            # Return SessionNotFoundError to prevent cross-user session enumeration (anti-IDOR).
+            raise SessionNotFoundError(f"Conversation session '{session.session_id}' was not found.")
+        return session
+
+    def create_session(
+        self,
+        session_id: str | None = None,
+        *,
+        owner_id: str | None = None,
+    ) -> ConversationSession:
         """Create a new isolated conversation session."""
-        return self._history_store.create_session(session_id)
+        return self._history_store.create_session(session_id, owner_id=owner_id)
 
-    def get_session(self, session_id: str) -> ConversationSession:
-        """Retrieve session metadata (raises `SessionNotFoundError` if missing)."""
-        return self._history_store.get_session(session_id)
+    def get_session(
+        self,
+        session_id: str,
+        *,
+        owner_id: str | None = None,
+    ) -> ConversationSession:
+        """Retrieve session metadata (raises `SessionNotFoundError` if missing or not owned)."""
+        return self._require_owned_session(session_id, owner_id=owner_id)
 
-    def list_sessions(self) -> list[ConversationSession]:
-        """List metadata for all active conversation sessions."""
-        return self._history_store.list_sessions()
+    def list_sessions(self, *, owner_id: str | None = None) -> list[ConversationSession]:
+        """List metadata for active conversation sessions (filtered by owner when given)."""
+        return self._history_store.list_sessions(owner_id=owner_id)
 
     def get_history(
         self,
         session_id: str,
         *,
         limit: int | None = None,
+        owner_id: str | None = None,
     ) -> list[ConversationMessage]:
-        """Retrieve stored messages for an existing session."""
-        return self._history_store.get_messages(session_id, limit=limit)
+        """Retrieve stored messages for an existing owned session."""
+        session = self._require_owned_session(session_id, owner_id=owner_id)
+        return self._history_store.get_messages(session.session_id, limit=limit)
 
-    def clear_history(self, session_id: str) -> None:
-        """Clear all messages for an existing session without deleting it."""
-        self._history_store.clear_messages(session_id)
+    def clear_history(self, session_id: str, *, owner_id: str | None = None) -> None:
+        """Clear all messages for an existing owned session without deleting it."""
+        session = self._require_owned_session(session_id, owner_id=owner_id)
+        self._history_store.clear_messages(session.session_id)
 
-    def delete_session(self, session_id: str) -> None:
-        """Delete an existing session and its stored messages."""
-        self._history_store.delete_session(session_id)
+    def delete_session(self, session_id: str, *, owner_id: str | None = None) -> None:
+        """Delete an existing owned session and its stored messages."""
+        session = self._require_owned_session(session_id, owner_id=owner_id)
+        self._history_store.delete_session(session.session_id)
 
     def _get_active_llm(self) -> Runnable[Any, Any]:
         if self._llm is not None:
@@ -173,6 +199,7 @@ class ConversationService:
         session_id: str,
         question: str,
         *,
+        owner_id: str | None = None,
         top_k: int | None = None,
         collection_name: str | None = None,
         persist_directory: str | Path | None = None,
@@ -190,17 +217,19 @@ class ConversationService:
             LLMClientError: If the configured cloud LLM API fails.
             RAGGenerationError: For unexpected failures during rewriting or generation.
         """
-        # Validate session exists and question is non-empty before any API call.
-        session = self._history_store.get_session(session_id)
+        # Validate session exists, belongs to caller, and question is non-empty before API calls.
+        session = self._require_owned_session(session_id, owner_id=owner_id)
         cleaned_question = _validate_question(question)
 
         history = self._history_store.get_messages(session.session_id)
         standalone_question = self.rewrite_question(cleaned_question, history)
 
-        # Reuse Phase 07 Retriever (backed by Phase 06 ChromaDB & Phase 05 embeddings).
+        # Reuse Phase 07 Retriever (backed by Phase 06 ChromaDB & Phase 05 embeddings)
+        # with user-specific metadata filter when owner_id is provided.
         retrieved_docs = retrieve_documents(
             standalone_question,
             top_k=top_k,
+            owner_id=owner_id,
             retriever=self._retriever,
             vector_store=self._vector_store,
             collection_name=collection_name,

@@ -83,7 +83,12 @@ class BaseChatHistoryStore(ABC):
     """Abstract storage contract for session-isolated chat history backends."""
 
     @abstractmethod
-    def create_session(self, session_id: str | None = None) -> ConversationSession:
+    def create_session(
+        self,
+        session_id: str | None = None,
+        *,
+        owner_id: str | None = None,
+    ) -> ConversationSession:
         """Create and return a new isolated conversation session."""
 
     @abstractmethod
@@ -95,8 +100,8 @@ class BaseChatHistoryStore(ABC):
         """Return metadata for an existing session."""
 
     @abstractmethod
-    def list_sessions(self) -> list[ConversationSession]:
-        """Return metadata snapshots for all known sessions."""
+    def list_sessions(self, *, owner_id: str | None = None) -> list[ConversationSession]:
+        """Return metadata snapshots for known sessions (optionally filtered by owner)."""
 
     @abstractmethod
     def add_message(
@@ -127,11 +132,12 @@ class BaseChatHistoryStore(ABC):
 
 
 class _SessionRecord:
-    __slots__ = ("created_at", "messages", "session_id", "updated_at")
+    __slots__ = ("created_at", "messages", "owner_id", "session_id", "updated_at")
 
-    def __init__(self, session_id: str) -> None:
+    def __init__(self, session_id: str, owner_id: str | None = None) -> None:
         now = datetime.now(UTC)
         self.session_id = session_id
+        self.owner_id = owner_id
         self.created_at = now
         self.updated_at = now
         self.messages: list[ConversationMessage] = []
@@ -139,6 +145,7 @@ class _SessionRecord:
     def to_model(self) -> ConversationSession:
         return ConversationSession(
             session_id=self.session_id,
+            owner_id=self.owner_id,
             created_at=self.created_at,
             updated_at=self.updated_at,
             message_count=len(self.messages),
@@ -160,14 +167,19 @@ class InMemoryChatHistoryStore(BaseChatHistoryStore):
             raise SessionNotFoundError(f"Conversation session '{cleaned_id}' was not found.")
         return record
 
-    def create_session(self, session_id: str | None = None) -> ConversationSession:
+    def create_session(
+        self,
+        session_id: str | None = None,
+        *,
+        owner_id: str | None = None,
+    ) -> ConversationSession:
         with self._lock:
             resolved_id = uuid4().hex if session_id is None else validate_session_id(session_id)
             if resolved_id in self._sessions:
                 raise SessionAlreadyExistsError(
                     f"Conversation session '{resolved_id}' already exists."
                 )
-            record = _SessionRecord(resolved_id)
+            record = _SessionRecord(resolved_id, owner_id=owner_id)
             self._sessions[resolved_id] = record
             return record.to_model()
 
@@ -180,9 +192,12 @@ class InMemoryChatHistoryStore(BaseChatHistoryStore):
         with self._lock:
             return self._require_session(session_id).to_model()
 
-    def list_sessions(self) -> list[ConversationSession]:
+    def list_sessions(self, *, owner_id: str | None = None) -> list[ConversationSession]:
         with self._lock:
-            return [record.to_model() for record in self._sessions.values()]
+            records = self._sessions.values()
+            if owner_id is not None:
+                records = [r for r in records if r.owner_id == owner_id]
+            return [record.to_model() for record in records]
 
     def add_message(
         self,
@@ -259,7 +274,12 @@ class PostgresChatHistoryStore(BaseChatHistoryStore):
             "`PostgresChatHistoryStore`, or use `InMemoryChatHistoryStore`."
         )
 
-    def create_session(self, session_id: str | None = None) -> ConversationSession:
+    def create_session(
+        self,
+        session_id: str | None = None,
+        *,
+        owner_id: str | None = None,
+    ) -> ConversationSession:
         return self._not_implemented()
 
     def session_exists(self, session_id: str) -> bool:
@@ -268,7 +288,7 @@ class PostgresChatHistoryStore(BaseChatHistoryStore):
     def get_session(self, session_id: str) -> ConversationSession:
         return self._not_implemented()
 
-    def list_sessions(self) -> list[ConversationSession]:
+    def list_sessions(self, *, owner_id: str | None = None) -> list[ConversationSession]:
         return self._not_implemented()
 
     def add_message(

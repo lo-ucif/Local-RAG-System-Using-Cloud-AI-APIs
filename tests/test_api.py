@@ -14,6 +14,7 @@ from langchain_core.runnables import RunnableLambda
 
 from app.api.dependencies import get_conversation_service, get_document_service
 from app.core.config import Settings, get_settings
+from app.core.database import get_db, get_session_factory, init_db
 from app.main import create_app
 from app.services.conversation_service import ConversationService
 from app.services.document_service import DocumentService
@@ -55,7 +56,8 @@ class FakeRAGLLM:
 
 @pytest.fixture
 def api_context(tmp_path: Path):
-    """Create an isolated FastAPI TestClient wired to temp disk & ChromaDB."""
+    """Create an isolated authenticated FastAPI TestClient wired to temp DB & ChromaDB."""
+    db_url = f"sqlite:///{(tmp_path / 'test_api.db').resolve().as_posix()}"
     settings = Settings(
         _env_file=None,  # type: ignore[call-arg]
         APP_ENV="test",
@@ -63,7 +65,21 @@ def api_context(tmp_path: Path):
         CHROMA_COLLECTION_NAME="rag_documents",
         DOCUMENTS_DIR=str(tmp_path / "documents"),
         MAX_UPLOAD_SIZE_MB=1,
+        DATABASE_URL=db_url,
+        SECRET_KEY="test-only-super-secret-jwt-key-not-for-production",
+        JWT_ALGORITHM="HS256",
+        ACCESS_TOKEN_EXPIRE_MINUTES=30,
     )
+    init_db(db_url)
+    session_factory = get_session_factory(db_url)
+
+    def _override_get_db():
+        db = session_factory()
+        try:
+            yield db
+        finally:
+            db.close()
+
     embeddings = FakeEmbeddings()
     store = get_vector_store(
         collection_name="rag_documents",
@@ -84,10 +100,24 @@ def api_context(tmp_path: Path):
 
     app = create_app()
     app.dependency_overrides[get_settings] = lambda: settings
+    app.dependency_overrides[get_db] = _override_get_db
     app.dependency_overrides[get_document_service] = lambda: doc_service
     app.dependency_overrides[get_conversation_service] = lambda: conv_service
 
     with TestClient(app) as client:
+        # Register and authenticate a test user so protected endpoints run with a real JWT.
+        reg = client.post(
+            "/api/v1/auth/register",
+            json={"email": "api-user@example.com", "password": "StrongPassword123!"},
+        )
+        assert reg.status_code == 201
+        login = client.post(
+            "/api/v1/auth/login",
+            json={"email": "api-user@example.com", "password": "StrongPassword123!"},
+        )
+        assert login.status_code == 200
+        token = login.json()["access_token"]
+        client.headers.update({"Authorization": f"Bearer {token}"})
         yield client, doc_service, conv_service, tmp_path
 
     app.dependency_overrides.clear()

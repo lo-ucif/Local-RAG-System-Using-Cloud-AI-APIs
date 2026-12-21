@@ -23,6 +23,7 @@ class ConversationSession(BaseModel):
     """Metadata snapshot describing an independent conversation session."""
 
     session_id: str = Field(min_length=1)
+    owner_id: str | None = Field(default=None)
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     message_count: int = Field(default=0, ge=0)

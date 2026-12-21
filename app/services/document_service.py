@@ -55,9 +55,12 @@ def _sanitize_filename(filename: str | None) -> str:
     return clean_name
 
 
-def _compute_document_id(content: bytes, filename: str) -> str:
-    """Compute a stable document ID from content bytes and normalized filename."""
+def _compute_document_id(content: bytes, filename: str, owner_id: str | None = None) -> str:
+    """Compute a stable document ID scoped to filename, content, and optional owner."""
     digest = hashlib.sha256()
+    if owner_id is not None:
+        digest.update(owner_id.encode())
+        digest.update(b"\0")
     digest.update(filename.lower().encode())
     digest.update(b"\0")
     digest.update(content)
@@ -101,7 +104,13 @@ class DocumentService:
             settings=self._settings,
         )
 
-    def ingest_upload(self, filename: str | None, content: bytes) -> DocumentRecord:
+    def ingest_upload(
+        self,
+        filename: str | None,
+        content: bytes,
+        *,
+        owner_id: str | None = None,
+    ) -> DocumentRecord:
         """Validate, persist, load, split, embed, and store an uploaded document."""
         clean_name = _sanitize_filename(filename)
         extension = Path(clean_name).suffix.lower()
@@ -122,7 +131,7 @@ class DocumentService:
                 f"allowed size of {self._settings.max_upload_size_mb} MB."
             )
 
-        document_id = _compute_document_id(content, clean_name)
+        document_id = _compute_document_id(content, clean_name, owner_id=owner_id)
         self._documents_dir.mkdir(parents=True, exist_ok=True)
         stored_path = self._documents_dir / f"{document_id}_{clean_name}"
         existed_before = stored_path.exists()
@@ -144,6 +153,8 @@ class DocumentService:
                 metadata["filename"] = clean_name
                 metadata["file_size_bytes"] = len(content)
                 metadata["uploaded_at"] = uploaded_at
+                if owner_id is not None:
+                    metadata["owner_id"] = owner_id
                 tagged_chunks.append(Document(page_content=chunk.page_content, metadata=metadata))
 
             # Phase 05 & 06: Generate embeddings (via Phase 05 model) & store in ChromaDB
@@ -167,11 +178,14 @@ class DocumentService:
             chunks_skipped=len(storage_result.skipped_ids),
         )
 
-    def list_documents(self) -> list[DocumentRecord]:
-        """List all documents currently indexed in ChromaDB."""
+    def list_documents(self, *, owner_id: str | None = None) -> list[DocumentRecord]:
+        """List documents indexed in ChromaDB (filtered to `owner_id` when provided)."""
         store = self._get_store()
         try:
-            result = store.get(include=["metadatas"])
+            if owner_id is not None:
+                result = store.get(where={"owner_id": owner_id}, include=["metadatas"])
+            else:
+                result = store.get(include=["metadatas"])
         except Exception as exc:
             raise VectorStoreOperationError(
                 f"Failed to list documents from ChromaDB: {exc}"
@@ -210,15 +224,29 @@ class DocumentService:
             for doc_id, data in sorted(grouped.items(), key=lambda item: item[1]["filename"])
         ]
 
-    def delete_document(self, document_id: str) -> int:
-        """Delete a document's chunks from ChromaDB and its stored file from disk."""
+    def delete_document(
+        self,
+        document_id: str,
+        *,
+        owner_id: str | None = None,
+    ) -> int:
+        """Delete a document's chunks from ChromaDB and its stored file from disk.
+
+        When `owner_id` is provided, deletion is restricted to chunks owned by that user.
+        """
         cleaned_id = document_id.strip()
         if not cleaned_id:
             raise DocumentRecordNotFoundError("document_id must not be empty.")
 
+        where_filter: dict[str, Any] = (
+            {"$and": [{"document_id": cleaned_id}, {"owner_id": owner_id}]}
+            if owner_id is not None
+            else {"document_id": cleaned_id}
+        )
+
         store = self._get_store()
         try:
-            existing = store.get(where={"document_id": cleaned_id}, include=[])
+            existing = store.get(where=where_filter, include=[])
             matching_ids: list[str] = existing.get("ids") or []
             if not matching_ids:
                 raise DocumentRecordNotFoundError(

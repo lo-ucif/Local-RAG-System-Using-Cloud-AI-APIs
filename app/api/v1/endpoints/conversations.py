@@ -1,4 +1,4 @@
-"""Conversation session management API endpoints."""
+"""Authenticated conversation session management API endpoints."""
 
 from __future__ import annotations
 
@@ -6,7 +6,8 @@ from typing import Annotated
 
 from fastapi import APIRouter, Body, Depends, status
 
-from app.api.dependencies import get_conversation_service
+from app.api.dependencies import get_conversation_service, get_current_user
+from app.models.user import User
 from app.schemas.conversation import (
     ConversationCreateRequest,
     ConversationDeleteResponse,
@@ -27,12 +28,13 @@ router = APIRouter(prefix="/conversations", tags=["Conversations"])
     summary="Create a new conversation session",
 )
 def create_conversation(
+    current_user: Annotated[User, Depends(get_current_user)],
     conversation_service: Annotated[ConversationService, Depends(get_conversation_service)],
     payload: Annotated[ConversationCreateRequest | None, Body()] = None,
 ) -> ConversationSummarySchema:
-    """Create and return a new isolated conversation session."""
+    """Create and return a new isolated session owned by the authenticated user."""
     requested_id = payload.session_id if payload is not None else None
-    session = conversation_service.create_session(requested_id)
+    session = conversation_service.create_session(requested_id, owner_id=current_user.id)
     return ConversationSummarySchema(
         session_id=session.session_id,
         created_at=session.created_at,
@@ -45,13 +47,14 @@ def create_conversation(
     "",
     response_model=ConversationListResponse,
     status_code=status.HTTP_200_OK,
-    summary="List all conversation sessions",
+    summary="List the authenticated user's conversation sessions",
 )
 def list_conversations(
+    current_user: Annotated[User, Depends(get_current_user)],
     conversation_service: Annotated[ConversationService, Depends(get_conversation_service)],
 ) -> ConversationListResponse:
-    """List metadata for all active conversation sessions."""
-    sessions = conversation_service.list_sessions()
+    """List metadata for sessions owned by the authenticated user."""
+    sessions = conversation_service.list_sessions(owner_id=current_user.id)
     summaries = [
         ConversationSummarySchema(
             session_id=s.session_id,
@@ -68,15 +71,16 @@ def list_conversations(
     "/{session_id}",
     response_model=ConversationDetailResponse,
     status_code=status.HTTP_200_OK,
-    summary="Get conversation session details and message history",
+    summary="Get an owned conversation session and its message history",
 )
 def get_conversation(
     session_id: str,
+    current_user: Annotated[User, Depends(get_current_user)],
     conversation_service: Annotated[ConversationService, Depends(get_conversation_service)],
 ) -> ConversationDetailResponse:
-    """Retrieve metadata and full message history for a specific session."""
-    session = conversation_service.get_session(session_id)
-    messages = conversation_service.get_history(session.session_id)
+    """Retrieve metadata and full history for a session owned by the caller."""
+    session = conversation_service.get_session(session_id, owner_id=current_user.id)
+    messages = conversation_service.get_history(session.session_id, owner_id=current_user.id)
     return ConversationDetailResponse(
         session_id=session.session_id,
         created_at=session.created_at,
@@ -98,14 +102,15 @@ def get_conversation(
     "/{session_id}",
     response_model=ConversationDeleteResponse,
     status_code=status.HTTP_200_OK,
-    summary="Delete a conversation session and its history",
+    summary="Delete an owned conversation session and its history",
 )
 def delete_conversation(
     session_id: str,
+    current_user: Annotated[User, Depends(get_current_user)],
     conversation_service: Annotated[ConversationService, Depends(get_conversation_service)],
 ) -> ConversationDeleteResponse:
-    """Delete a conversation session and all stored messages."""
-    conversation_service.delete_session(session_id)
+    """Delete a conversation session owned by the caller."""
+    conversation_service.delete_session(session_id, owner_id=current_user.id)
     return ConversationDeleteResponse(
         session_id=session_id,
         message=f"Conversation session '{session_id}' deleted.",

@@ -68,6 +68,15 @@ class Settings(BaseSettings):
     chat_history_limit: int = Field(default=10, alias="CHAT_HISTORY_LIMIT", gt=0)
     database_url: SecretStr | None = Field(default=None, alias="DATABASE_URL")
 
+    # Authentication & JWT configuration (Phase 11)
+    secret_key: SecretStr | None = Field(default=None, alias="SECRET_KEY")
+    jwt_algorithm: str = Field(default="HS256", alias="JWT_ALGORITHM")
+    access_token_expire_minutes: int = Field(
+        default=30,
+        alias="ACCESS_TOKEN_EXPIRE_MINUTES",
+        gt=0,
+    )
+
     # FastAPI server settings (Phase 10)
     cors_origins: list[str] = Field(
         default_factory=lambda: ["http://localhost:3000", "http://localhost:5173"],
@@ -108,6 +117,34 @@ class Settings(BaseSettings):
         if isinstance(value, str):
             return [origin.strip() for origin in value.split(",") if origin.strip()]
         return value
+
+    @field_validator("jwt_algorithm", mode="before")
+    @classmethod
+    def validate_jwt_algorithm(cls, value: object) -> object:
+        if isinstance(value, str):
+            algo = value.strip().upper()
+            if algo not in {"HS256", "HS384", "HS512"}:
+                raise ValueError(
+                    f"Unsupported JWT_ALGORITHM '{algo}'. Allowed: HS256, HS384, HS512."
+                )
+            return algo
+        return value
+
+    def get_database_url(self) -> str:
+        """Return configured DATABASE_URL or default local SQLite file URL."""
+        if self.database_url is not None:
+            raw = self.database_url.get_secret_value().strip()
+            if raw:
+                return raw
+        default_sqlite = (PROJECT_ROOT / "data" / "app.db").resolve()
+        return f"sqlite:///{default_sqlite.as_posix()}"
+
+    def get_secret_key(self) -> str | None:
+        """Return the configured JWT secret key, or None if unset."""
+        if self.secret_key is None:
+            return None
+        raw = self.secret_key.get_secret_value().strip()
+        return raw or None
 
     def get_api_key_for_provider(self, provider: SupportedProvider | None = None) -> str | None:
         """Return the raw API key for the given (or active) provider, or None if unset."""

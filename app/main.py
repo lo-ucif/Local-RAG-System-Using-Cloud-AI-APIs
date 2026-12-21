@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -10,6 +12,8 @@ from fastapi.responses import JSONResponse
 
 from app.api.v1.router import api_router
 from app.core.config import get_settings
+from app.core.database import init_db
+from app.core.security import InvalidTokenError, MissingSecretKeyError
 from app.memory.chat_history import (
     InvalidSessionIdError,
     SessionAlreadyExistsError,
@@ -83,6 +87,7 @@ def _register_exception_handlers(application: FastAPI) -> None:
     service_unavailable_types = (
         MissingAPIKeyError,
         MissingEmbeddingAPIKeyError,
+        MissingSecretKeyError,
         LLMConnectionError,
         EmbeddingConnectionError,
     )
@@ -95,6 +100,14 @@ def _register_exception_handlers(application: FastAPI) -> None:
         RetrieverError,
         RAGChainError,
     )
+
+    @application.exception_handler(InvalidTokenError)
+    async def handle_invalid_token(_: Request, exc: InvalidTokenError) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            content={"error": type(exc).__name__, "detail": str(exc)},
+            headers={"WWW-Authenticate": "Bearer"},
+        )
 
     @application.exception_handler(DocumentUploadTooLargeError)
     async def handle_too_large(_: Request, exc: DocumentUploadTooLargeError) -> JSONResponse:
@@ -146,6 +159,13 @@ def _register_exception_handlers(application: FastAPI) -> None:
         )
 
 
+@asynccontextmanager
+async def _lifespan(application: FastAPI) -> AsyncGenerator[None]:
+    settings_provider = application.dependency_overrides.get(get_settings, get_settings)
+    init_db(settings_provider().get_database_url())
+    yield
+
+
 def create_app() -> FastAPI:
     """Build and configure the FastAPI application."""
     settings = get_settings()
@@ -154,11 +174,14 @@ def create_app() -> FastAPI:
         title="RAG API",
         description=(
             "Modular Retrieval-Augmented Generation (RAG) REST API built with "
-            "FastAPI, LangChain, ChromaDB, and cloud AI APIs."
+            "FastAPI, LangChain, ChromaDB, JWT authentication (Argon2 + PyJWT), "
+            "and cloud AI APIs. Use Bearer JWT tokens obtained from "
+            "`POST /api/v1/auth/login` to access protected endpoints."
         ),
         version="0.1.0",
         docs_url="/docs",
         redoc_url="/redoc",
+        lifespan=_lifespan,
     )
 
     application.add_middleware(
