@@ -39,11 +39,18 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
         return False
 
 
+MIN_SECRET_KEY_LENGTH = 32
+
+
 def _require_secret_key(settings: Settings) -> str:
     secret = settings.get_secret_key()
     if not secret:
         raise MissingSecretKeyError(
             "Missing SECRET_KEY. Configure a strong SECRET_KEY in your local .env file."
+        )
+    if len(secret) < MIN_SECRET_KEY_LENGTH:
+        raise MissingSecretKeyError(
+            f"SECRET_KEY is too short (minimum {MIN_SECRET_KEY_LENGTH} characters required)."
         )
     return secret
 
